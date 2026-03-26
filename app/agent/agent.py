@@ -7,6 +7,9 @@ import time
 from queue import Empty
 import sys
 from openai import OpenAI
+import os
+import threading
+from dotenv import load_dotenv
 
 class JsonRpcStdioClient:
     def __init__(self, command: list[str]):
@@ -14,17 +17,25 @@ class JsonRpcStdioClient:
         self._id = 0
         self._stdout_q: Queue[str] = Queue[str]()
         self._stderr_q: Queue[str] = Queue[str]()
-        self._stdout_thread = Thread(target=self._stdout_reader)
-        self._stderr_thread = Thread(target=self._stderr_reader)
-        self._stdout_thread.start()
-        self._stderr_thread.start()
+        self.stdout_thread = threading.Thread(
+            target=self._reader,
+            args=(self.proc.stdout, self._stdout_q),
+            daemon=True,
+        )
+        self.stderr_thread = threading.Thread(
+            target=self._reader,
+            args=(self.proc.stderr, self._stderr_q),
+            daemon=True,
+        )
+        self.stdout_thread.start()
+        self.stderr_thread.start()
 
     @staticmethod
     def _reader(pipe: IO[str], q: Queue[str]) -> None:
         for line in pipe:
             q.put(line)
 
-    def request(self, method: str, params: dict[str, Any] | None = None, timeout: float = 30.0) -> str:
+    def request(self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0) -> str:
         if self.proc.poll() is not None:
             raise RuntimeError("Agent process has exited")
         self._id += 1
@@ -74,11 +85,17 @@ class JsonRpcStdioClient:
 def mcp_tools_to_openai(tools_list: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for tool in tools_list.get("tools", []):
+        # FastMCP exposes JSON schema in inputSchema, not parameters.
+        schema = (
+            tool.get("inputSchema")
+            or tool.get("parameters")
+            or {"type": "object", "properties": {}}
+        )
         out.append({
             "type": "function",
             "name": tool["name"],
             "description": tool.get("description", ""),
-            "parameters": tool.get("parameters", {"type": "object", "properties": {}}),
+            "parameters": schema,
         })
     return out
 
@@ -102,9 +119,9 @@ def extract_text_from_response(response: Any) -> str:
 
 
 def main() -> None:
-    clent = OpenAI()
+    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY") )
 
-    mcp = JsonRpcStdioClient([sys.executable, "app/mcp_server/run.py"])
+    mcp = JsonRpcStdioClient([sys.executable, "-m", "app.mcp_server.run"])
 
     try:
         mcp.request("initialize", 
@@ -117,5 +134,74 @@ def main() -> None:
             }
         })
 
-    user_promt = 
-    
+        tools_list  = mcp.request("tools/list")
+        openai_tools = mcp_tools_to_openai(tools_list)
+
+        user_promt = input("Enter your prompt: ")
+
+        if not user_promt:
+            print("No prompt provided")
+            return
+
+        system_promt = (
+            "You are a coding assistant. You are given a prompt and you need to help the user with their coding needs."
+            "You can inspect the local project and write files using tools. "
+            "When implementing code, prefer making concrete file edits. "
+            "Explain briefly what you changed at the end."
+        )
+
+        response = client.responses.create(
+            model="gpt-5.2-pro",
+            input=[
+                {"role": "system", "content": system_promt},
+                {"role": "user", "content": user_promt},
+            ],
+            tools = openai_tools,
+        )
+        print("Response: ", response)
+
+        while True:
+            function_calls = []
+            for item in getattr(response, "output", []) or []:
+                if getattr(item, "type", None) == "function_call":
+                    function_calls.append(item)
+            if not function_calls:
+                break
+            
+            print("Function calls: ", function_calls)
+
+            followup_items = []
+
+            for call in function_calls:
+                tool_name = call.name
+
+                args = json.loads(call.arguments or "{}")
+
+                print(f"Calling tool: {tool_name} with args: {args}")
+                result = mcp.request(
+                    "tools/call",
+                    {
+                        "name": tool_name,
+                        "arguments": args,
+                    }
+                )
+
+                followup_items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": call.call_id,
+                        "output": normalize_mcp_tools(result),
+                    }
+                )
+
+            response = client.responses.create(
+                model="gpt-4o-mini",
+                previous_response_id=response.id,
+                input=followup_items,
+                tools=openai_tools,
+            )
+
+            final_text = extract_text_from_response(response)
+            print("Assistant: ", final_text)
+    finally:
+        mcp._close()

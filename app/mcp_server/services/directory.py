@@ -1,5 +1,6 @@
 from pathlib import Path
 from app.mcp_server.config import mcp, ROOT_DIR
+import requests
 
 
 
@@ -16,6 +17,7 @@ def read_file(path: str) -> str:
 
 @mcp.tool()
 def write_file(path: str, content: str) -> None:
+    print(f"Writing file: {path}")
     safe_path(path).write_text(content)
 
 @mcp.tool()
@@ -24,4 +26,35 @@ def delete_file(path: str) -> None:
 
 @mcp.tool()
 def create_file(path: str, content: str) -> None:
+    print(f"Creating file: {path}")
     safe_path(path).write_text(content)
+
+@mcp.tool()
+def create_folder(path: str) -> None:
+    print(f"Creating folder: {path}")
+    safe_path(path).mkdir(parents=True, exist_ok=True)
+
+
+@mcp.tool()
+def fetch_website(url: str) -> str:
+    print(f"Fetching website: {url}")
+    return requests.get(url).text
+
+
+
+def delete_folder(path: str) -> None:
+    print(f"Deleting folder: {path}")
+    safe_path(path).rmdir()
+
+
+def delete_file(path: str) -> None:
+    print(f"Deleting file: {path}")
+    safe_path(path).unlink()
+
+def rename_file(path: str, new_name: str) -> None:
+    print(f"Renaming file: {path} to {new_name}")
+    safe_path(path).rename(safe_path(new_name))
+
+def rename_folder(path: str, new_name: str) -> None:
+    print(f"Renaming folder: {path} to {new_name}")
+    safe_path(path).rename(safe_path(new_name))
