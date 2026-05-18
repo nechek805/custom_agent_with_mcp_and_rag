@@ -137,7 +137,7 @@ def main() -> None:
         tools_list  = mcp.request("tools/list")
         openai_tools = mcp_tools_to_openai(tools_list)
 
-        user_promt = input("Enter your prompt: ")
+        user_promt = "make simple flask app"
 
         if not user_promt:
             print("No prompt provided")
